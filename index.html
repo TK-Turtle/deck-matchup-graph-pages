@@ -1,0 +1,2049 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Deck Matchup Graph — デッキ相性・力関係ビジュアライザー</title>
+  <script src="https://cdn.tailwindcss.com/3.4.17"></script>
+  <script src="https://cdn.jsdelivr.net/npm/d3@7.9.0/dist/d3.min.js"></script>
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+JP:wght@400;500;600;700&display=swap');
+
+    body {
+      font-family: 'Inter', 'Noto Sans JP', sans-serif;
+      background-color: #0b1120;
+      color: #e2e8f0;
+      overflow-x: hidden;
+    }
+
+    /* Custom scrollbars */
+    ::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    ::-webkit-scrollbar-track {
+      background: #0f172a;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: #334155;
+      border-radius: 3px;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: #475569;
+    }
+
+    /* Suspect edge pulse animation */
+    @keyframes suspectDash {
+      to {
+        stroke-dashoffset: -28;
+      }
+    }
+    @keyframes suspectGlow {
+      0%, 100% {
+        filter: drop-shadow(0 0 4px rgba(245, 158, 11, 0.7));
+      }
+      50% {
+        filter: drop-shadow(0 0 11px rgba(245, 158, 11, 1));
+      }
+    }
+    .edge-suspect {
+      stroke-dasharray: 8 6;
+      animation: suspectDash 0.9s linear infinite, suspectGlow 1.8s ease-in-out infinite;
+    }
+
+    .node-group {
+      cursor: grab;
+      transition: opacity 0.2s ease;
+    }
+    .node-group:active {
+      cursor: grabbing;
+    }
+    .edge-hit-area {
+      cursor: pointer;
+    }
+
+    .glass-panel {
+      background: rgba(15, 23, 42, 0.88);
+      backdrop-filter: blur(10px);
+      border: 1px solid rgba(51, 65, 85, 0.7);
+    }
+
+    .graph-bg {
+      background-color: #0b1120;
+      background-image:
+        radial-gradient(circle at 1px 1px, rgba(148, 163, 184, 0.12) 1px, transparent 0);
+      background-size: 28px 28px;
+    }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col">
+
+  <!-- Top Header -->
+  <header class="border-b border-slate-800 bg-slate-950/90 px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 z-20">
+    <div class="flex items-center gap-3">
+      <div class="w-8 h-8 rounded-lg bg-gradient-to-br from-cyan-500 to-indigo-600 flex items-center justify-center shadow-lg shadow-cyan-500/20">
+        <svg class="w-5 h-5 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+          <circle cx="6" cy="6" r="2.5"></circle>
+          <circle cx="18" cy="7" r="3"></circle>
+          <circle cx="12" cy="18" r="2.5"></circle>
+          <path d="M8.2 6.8L15 7M7.2 8.2L10.8 15.8M16.5 9.6L13.4 15.8" stroke-linecap="round"></path>
+        </svg>
+      </div>
+      <div>
+        <div class="flex items-center gap-2">
+          <h1 class="text-sm sm:text-base font-bold tracking-tight text-white">Deck Matchup Graph</h1>
+          <span class="text-[10px] font-semibold uppercase tracking-wider px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">Interactive Mockup</span>
+        </div>
+        <p class="text-[11px] text-slate-400 hidden sm:block">相性根拠の重み・有利度ノードサイズ・デッキリスト連動型メタ分析ツール</p>
+      </div>
+    </div>
+
+    <!-- View Mode & Quick Demo Actions -->
+    <div class="flex items-center flex-wrap gap-2">
+      <div class="inline-flex rounded-lg bg-slate-900 p-0.5 border border-slate-800">
+        <button id="btnViewGraph" type="button" class="px-3 py-1 text-xs font-medium rounded-md bg-cyan-600 text-white transition">グラフ表示</button>
+        <button id="btnViewMatrix" type="button" class="px-3 py-1 text-xs font-medium rounded-md text-slate-400 hover:text-white transition">相性表マトリクス</button>
+      </div>
+
+      <button id="btnSuspectPill" type="button" class="hidden items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/40 hover:bg-amber-500/25 transition">
+        <span class="inline-block w-2 h-2 rounded-full bg-amber-400 animate-ping"></span>
+        <span>要再検証: <span id="suspectCountBadge">0</span>件</span>
+      </button>
+
+      <button id="btnRunDemo" type="button" class="px-2.5 py-1 rounded-lg text-xs font-medium bg-indigo-600/25 hover:bg-indigo-600/40 text-indigo-200 border border-indigo-500/40 transition">
+        リスト変更デモ
+      </button>
+
+      <button id="btnResetAll" type="button" class="px-2.5 py-1 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition">
+        初期化
+      </button>
+    </div>
+  </header>
+
+  <!-- Secondary Controls Toolbar -->
+  <div class="border-b border-slate-800/80 bg-slate-900/70 px-4 py-2 flex flex-wrap items-center justify-between gap-3 text-xs z-10">
+    <div class="flex flex-wrap items-center gap-4">
+      <!-- Node Size Mode -->
+      <label class="flex items-center gap-2 text-slate-300">
+        <span class="text-slate-400 font-medium">ノードサイズ基準:</span>
+        <select id="selectSizeMode" class="bg-slate-950 border border-slate-700 rounded-md px-2 py-1 text-xs text-slate-100 focus:outline-none focus:border-cyan-500">
+          <option value="favorableCount">有利対面数ベース</option>
+          <option value="avgWinRate">平均勝率ベース</option>
+          <option value="metaWeighted">環境シェア加重勝率</option>
+        </select>
+      </label>
+
+      <!-- Min Advantage Filter -->
+      <label class="flex items-center gap-2 text-slate-300">
+        <span class="text-slate-400 font-medium">表示しきい値:</span>
+        <input id="rangeMinDiff" type="range" min="0" max="20" step="5" value="0" class="w-20 accent-cyan-500" />
+        <span id="labelMinDiff" class="font-mono text-cyan-300 w-10">全表示</span>
+      </label>
+
+      <!-- Auto-recalc toggle -->
+      <label class="flex items-center gap-1.5 cursor-pointer select-none text-slate-300">
+        <input id="chkAutoRecalc" type="checkbox" checked class="rounded border-slate-600 bg-slate-950 text-cyan-500 focus:ring-0" />
+        <span>リスト変更を勝率・サイズへ自動反映</span>
+      </label>
+
+      <!-- Highlight suspect only -->
+      <label class="flex items-center gap-1.5 cursor-pointer select-none text-slate-300">
+        <input id="chkSuspectOnly" type="checkbox" class="rounded border-slate-600 bg-slate-950 text-amber-500 focus:ring-0" />
+        <span class="text-amber-300">疑わしいエッジのみ強調</span>
+      </label>
+    </div>
+
+    <div class="flex items-center gap-2">
+      <button id="btnRelayout" type="button" class="px-2.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition">
+        配置を整列
+      </button>
+    </div>
+  </div>
+
+  <!-- Main Workspace -->
+  <main class="flex-1 flex flex-col lg:flex-row min-h-0 relative">
+
+    <!-- Left / Center Visualization Area -->
+    <section class="flex-1 relative min-h-[520px] lg:min-h-[calc(100vh-108px)] flex flex-col overflow-hidden">
+
+      <!-- Graph Canvas View -->
+      <div id="graphContainer" class="flex-1 relative graph-bg overflow-hidden">
+        <svg id="matchupSvg" class="w-full h-full block select-none"></svg>
+
+        <!-- Floating Legend -->
+        <div class="absolute bottom-3 left-3 glass-panel rounded-xl px-3 py-2.5 text-[11px] space-y-1.5 pointer-events-none max-w-xs">
+          <div class="font-semibold text-slate-200 flex items-center justify-between gap-4">
+            <span>凡例（ビジュアル設計）</span>
+          </div>
+          <div class="flex items-center gap-2 text-slate-300">
+            <span class="inline-block w-3.5 h-3.5 rounded-full bg-emerald-500/25 border-2 border-emerald-400"></span>
+            <span>大きいノード ＝ 有利対面が多い（メタ上位）</span>
+          </div>
+          <div class="flex items-center gap-2 text-slate-300">
+            <span class="inline-block w-6 h-1.5 rounded bg-cyan-400"></span>
+            <span>太い矢印 ＝ 有利根拠が濃い（有利側 → 不利側）</span>
+          </div>
+          <div class="flex items-center gap-2 text-slate-300">
+            <span class="inline-block w-6 h-0.5 border-t-2 border-dashed border-slate-400"></span>
+            <span>細い破線 ＝ 五分対面（勝率 48〜52%）</span>
+          </div>
+          <div class="flex items-center gap-2 text-amber-300">
+            <span class="inline-block w-6 h-1 border-t-2 border-dashed border-amber-400"></span>
+            <span>点滅する黄線 ＝ リスト変更による要再検証エッジ</span>
+          </div>
+        </div>
+
+        <!-- Floating Hover Tooltip -->
+        <div id="graphTooltip" class="hidden absolute z-30 pointer-events-none glass-panel rounded-lg px-3 py-2 text-xs shadow-xl max-w-xs"></div>
+      </div>
+
+      <!-- Matrix View (Hidden by default) -->
+      <div id="matrixContainer" class="hidden flex-1 overflow-auto p-4 sm:p-6 bg-slate-950/50">
+        <div class="max-w-5xl mx-auto">
+          <div class="flex flex-wrap items-center justify-between gap-2 mb-4">
+            <div>
+              <h2 class="text-sm font-bold text-white">相性表マトリクス（行デッキ視点の勝率）</h2>
+              <p class="text-xs text-slate-400">セルをクリックすると右パネルで有利根拠と紐づけカードを確認・編集できます。</p>
+            </div>
+            <div class="flex items-center gap-2 text-[11px]">
+              <span class="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">有利 (55%+)</span>
+              <span class="px-2 py-0.5 rounded bg-slate-700/40 text-slate-300 border border-slate-600/40">五分</span>
+              <span class="px-2 py-0.5 rounded bg-rose-500/20 text-rose-300 border border-rose-500/30">不利 (45%-)</span>
+              <span class="px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/50">⚠ 要再検証</span>
+            </div>
+          </div>
+          <div id="matrixTableWrap" class="overflow-x-auto rounded-xl border border-slate-800 bg-slate-900/80"></div>
+        </div>
+      </div>
+
+    </section>
+
+    <!-- Right Inspector Sidebar -->
+    <aside class="w-full lg:w-[400px] xl:w-[430px] border-t lg:border-t-0 lg:border-l border-slate-800 bg-slate-950/95 flex flex-col max-h-[60vh] lg:max-h-[calc(100vh-108px)]">
+      <!-- Sidebar Tabs -->
+      <div class="flex border-b border-slate-800 text-xs font-medium bg-slate-900/50">
+        <button id="tabInspector" type="button" class="flex-1 py-2.5 text-center border-b-2 border-cyan-500 text-cyan-300 transition">選択中の詳細</button>
+        <button id="tabAlerts" type="button" class="flex-1 py-2.5 text-center border-b-2 border-transparent text-slate-400 hover:text-slate-200 transition">
+          疑わしいエッジ (<span id="tabAlertCount">0</span>)
+        </button>
+        <button id="tabRanking" type="button" class="flex-1 py-2.5 text-center border-b-2 border-transparent text-slate-400 hover:text-slate-200 transition">メタ順位</button>
+      </div>
+
+      <!-- Sidebar Body -->
+      <div id="sidebarContent" class="flex-1 overflow-y-auto p-4 space-y-4"></div>
+    </aside>
+  </main>
+
+  <!-- Toast Notification -->
+  <div id="toastBox" class="fixed bottom-4 right-4 z-50 hidden max-w-sm glass-panel rounded-xl px-4 py-3 shadow-2xl border-l-4 border-amber-400 text-xs text-slate-100"></div>
+
+  <script>
+    // =========================================================================
+    // 1. Initial Domain Data (TCG / Duel Masters inspired realistic meta)
+    // =========================================================================
+    function createInitialData() {
+      return {
+        decks: [
+          {
+            id: 'firebird',
+            name: 'デイガ・ファイアーバード',
+            shortName: 'ファイアーバード',
+            archetype: 'アグロ / メタビート',
+            color: '#f97316',
+            metaShare: 24,
+            revision: 1,
+            cards: [
+              { id: 'c_crown', name: '冠ラッキー', count: 4, baseCount: 4, role: 'メタ' },
+              { id: 'c_hatter', name: 'ハッター・ルピア', count: 4, baseCount: 4, role: '展開・メタ' },
+              { id: 'c_queen', name: 'クイーン・ルピア', count: 4, baseCount: 4, role: 'フィニッシャー' },
+              { id: 'c_alice', name: 'アリス・ルピア', count: 4, baseCount: 4, role: '展開' },
+              { id: 'c_valkyrie', name: 'バルピアレスク', count: 4, baseCount: 4, role: 'EXターン' },
+              { id: 'c_interview', name: '雷炎翔鎧バルピア', count: 2, baseCount: 2, role: 'サブプラン' }
+            ]
+          },
+          {
+            id: 'complex',
+            name: '青黒コンプレックス',
+            shortName: '青黒COMPLEX',
+            archetype: 'コントロール / カウンター',
+            color: '#38bdf8',
+            metaShare: 20,
+            revision: 1,
+            cards: [
+              { id: 'c_comp', name: 'DARK MATERIAL COMPLEX', count: 4, baseCount: 4, role: 'フィニッシャー' },
+              { id: 'c_sync', name: '同期の妖精', count: 4, baseCount: 4, role: 'メタ・耐性' },
+              { id: 'c_bonki', name: 'ボン・キゴマイム', count: 4, baseCount: 4, role: 'メタ' },
+              { id: 'c_arch', name: 'アーテル・ゴルギーニ', count: 4, baseCount: 4, role: 'リソース・除去' },
+              { id: 'c_cobra', name: '忍蛇の聖沌 c0br4', count: 4, baseCount: 4, role: '受けトリガー' }
+            ]
+          },
+          {
+            id: 'maruru',
+            name: 'アナカラー・マルル',
+            shortName: 'アナカラーマルル',
+            archetype: 'ビッグマナ / ランプ',
+            color: '#10b981',
+            metaShare: 18,
+            revision: 1,
+            cards: [
+              { id: 'c_maruru', name: 'ヨビニオン・マルル', count: 4, baseCount: 4, role: '初動ランプ' },
+              { id: 'c_dedam', name: '天災 デドダム', count: 4, baseCount: 4, role: 'リソース' },
+              { id: 'c_lost', name: 'ロスト・Re:ソウル', count: 3, baseCount: 3, role: 'ハンデス' },
+              { id: 'c_key', name: '終末縫合王 ザ＝キラー・キーナリー', count: 3, baseCount: 3, role: '制圧' },
+              { id: 'c_crymax', name: 'CRYMAX ジャオウガ', count: 2, baseCount: 2, role: 'フィニッシャー' }
+            ]
+          },
+          {
+            id: 'dreammate',
+            name: '白緑ドリームメイト',
+            shortName: 'ドリームメイト',
+            archetype: '高速展開 / ビート',
+            color: '#facc15',
+            metaShare: 14,
+            revision: 1,
+            cards: [
+              { id: 'c_may', name: 'お目覚めメイ様', count: 4, baseCount: 4, role: '1T初動' },
+              { id: 'c_mornd', name: '森夢のイザナイ メイ様', count: 4, baseCount: 4, role: '展開核' },
+              { id: 'c_pupu', name: '料理犬のヴィヤンドゥ', count: 4, baseCount: 4, role: '盤面処理' },
+              { id: 'c_rabi', name: '料理長のラビシェフ', count: 4, baseCount: 4, role: 'リソース' },
+              { id: 'c_patti', name: '激烈元気モーニンジョー', count: 4, baseCount: 4, role: '速度' }
+            ]
+          },
+          {
+            id: 'tenmon',
+            name: '巨大天門コントロール',
+            shortName: '巨大天門',
+            archetype: '受けカウンター / 制圧',
+            color: '#c084fc',
+            metaShare: 13,
+            revision: 1,
+            cards: [
+              { id: 'c_kyodai', name: '巨大設計図', count: 4, baseCount: 4, role: 'リソース' },
+              { id: 'c_star', name: 'スターゲイズ・ゲート', count: 4, baseCount: 4, role: '踏み倒し' },
+              { id: 'c_gate', name: 'ヘブンズ・ゲート', count: 4, baseCount: 4, role: '受けトリガー' },
+              { id: 'c_welki', name: '闘門の精霊ウェルキウス', count: 4, baseCount: 4, role: '展開・ブロッカー' },
+              { id: 'c_genmu', name: '∞龍 ゲンムエンペラー', count: 3, baseCount: 3, role: '制圧' }
+            ]
+          },
+          {
+            id: 'bolshack',
+            name: 'リース・ボルシャック',
+            shortName: 'リースボルシャック',
+            archetype: 'ミッドレンジ / ドラゴン',
+            color: '#f43f5e',
+            metaShare: 11,
+            revision: 1,
+            cards: [
+              { id: 'c_mentor', name: 'メンデルスゾーン', count: 4, baseCount: 4, role: '初動ランプ' },
+              { id: 'c_baku', name: 'ボルシャック・栄光・ルピア', count: 4, baseCount: 4, role: 'ランプ' },
+              { id: 'c_dream', name: 'ボルシャック・ドリーム・ドラゴン', count: 4, baseCount: 4, role: '展開核' },
+              { id: 'c_baku_hero', name: 'ボルシャック・バクテラス', count: 4, baseCount: 4, role: 'フィニッシャー' },
+              { id: 'c_galle', name: '音卿の精霊龍 ラフルル・ラブ', count: 2, baseCount: 2, role: '呪文封殺' }
+            ]
+          }
+        ],
+        edges: [
+          {
+            id: 'e_fb_maruru',
+            deckA: 'firebird',
+            deckB: 'maruru',
+            baseWinRateA: 68,
+            verified: true,
+            factors: [
+              {
+                id: 'f1',
+                title: '早期メタによるマナ加速・踏み倒し阻害',
+                category: 'メタカード',
+                direction: 'A',
+                weight: 5,
+                note: '2〜3T目の冠ラッキー・ハッター着地でマルル側の最速展開を完全に止められる。',
+                linkedCards: [
+                  { deckId: 'firebird', cardId: 'c_crown', expectedMin: 3 },
+                  { deckId: 'firebird', cardId: 'c_hatter', expectedMin: 4 }
+                ]
+              },
+              {
+                id: 'f2',
+                title: 'ロスト・Re:ソウル到達前のキル速度',
+                category: '速度差',
+                direction: 'A',
+                weight: 4,
+                note: '先4〜5T目にEXターン込みで押し切れるため、大型ハンデスが間に合いにくい。',
+                linkedCards: [
+                  { deckId: 'firebird', cardId: 'c_valkyrie', expectedMin: 3 },
+                  { deckId: 'maruru', cardId: 'c_lost', expectedMin: 2 }
+                ]
+              }
+            ]
+          },
+          {
+            id: 'e_fb_dream',
+            deckA: 'firebird',
+            deckB: 'dreammate',
+            baseWinRateA: 64,
+            verified: true,
+            factors: [
+              {
+                id: 'f3',
+                title: 'ハッターの踏み倒しメタが直撃',
+                category: 'メタカード',
+                direction: 'A',
+                weight: 5,
+                note: 'イザナイメイ様の光臨・モーニンジョーからの連鎖を1枚で止められる。',
+                linkedCards: [
+                  { deckId: 'firebird', cardId: 'c_hatter', expectedMin: 4 },
+                  { deckId: 'dreammate', cardId: 'c_mornd', expectedMin: 4 }
+                ]
+              },
+              {
+                id: 'f4',
+                title: '先手1Tメイ様からの理不尽速度',
+                category: '速度差',
+                direction: 'B',
+                weight: 2,
+                note: 'ドリームメイト側が先手で最速展開すると押し切られる展開もある。',
+                linkedCards: [
+                  { deckId: 'dreammate', cardId: 'c_may', expectedMin: 4 }
+                ]
+              }
+            ]
+          },
+          {
+            id: 'e_fb_bolshack',
+            deckA: 'firebird',
+            deckB: 'bolshack',
+            baseWinRateA: 62,
+            verified: true,
+            factors: [
+              {
+                id: 'f5',
+                title: '冠ラッキーによる踏み倒し抑制',
+                category: 'メタカード',
+                direction: 'A',
+                weight: 4,
+                note: 'ドリーム・ドラゴンやバクテラスの革命チェンジ連鎖を強く制限。',
+                linkedCards: [
+                  { deckId: 'firebird', cardId: 'c_crown', expectedMin: 3 },
+                  { deckId: 'bolshack', cardId: 'c_baku_hero', expectedMin: 3 }
+                ]
+              },
+              {
+                id: 'f6',
+                title: '展開力とEXターンによる貫通',
+                category: '速度差',
+                direction: 'A',
+                weight: 3,
+                note: 'ボルシャック側の初動欠損を即座に咎められる。',
+                linkedCards: [
+                  { deckId: 'firebird', cardId: 'c_queen', expectedMin: 4 }
+                ]
+              }
+            ]
+          },
+          {
+            id: 'e_comp_fb',
+            deckA: 'complex',
+            deckB: 'firebird',
+            baseWinRateA: 56,
+            verified: true,
+            factors: [
+              {
+                id: 'f7',
+                title: 'ボンキゴ＋同期の盤面ロックと受けトリガー',
+                category: '受け・耐性',
+                direction: 'A',
+                weight: 4,
+                note: 'c0br4やアーテルのマイナス除去で盤面を捌きつつCOMPLEXのカウントを進めやすい。',
+                linkedCards: [
+                  { deckId: 'complex', cardId: 'c_bonki', expectedMin: 3 },
+                  { deckId: 'complex', cardId: 'c_cobra', expectedMin: 4 },
+                  { deckId: 'complex', cardId: 'c_arch', expectedMin: 4 }
+                ]
+              },
+              {
+                id: 'f8',
+                title: 'バルピアEXターンによる貫通ルート',
+                category: '速度差',
+                direction: 'B',
+                weight: 3,
+                note: '鳥側も冠＋ハッター＋EXターンが揃うとCOMPLEX起動前に貫通可能。',
+                linkedCards: [
+                  { deckId: 'firebird', cardId: 'c_valkyrie', expectedMin: 3 }
+                ]
+              }
+            ]
+          },
+          {
+            id: 'e_comp_dream',
+            deckA: 'complex',
+            deckB: 'dreammate',
+            baseWinRateA: 65,
+            verified: true,
+            factors: [
+              {
+                id: 'f9',
+                title: 'マイナス除去とトリガーによる横並び処理',
+                category: '受け・耐性',
+                direction: 'A',
+                weight: 5,
+                note: '小型主体のドリームメイトに対してアーテルの-4000×2とc0br4が極めて有効。',
+                linkedCards: [
+                  { deckId: 'complex', cardId: 'c_arch', expectedMin: 4 },
+                  { deckId: 'complex', cardId: 'c_cobra', expectedMin: 4 }
+                ]
+              },
+              {
+                id: 'f10',
+                title: 'ボンキゴによる攻撃制限',
+                category: 'メタカード',
+                direction: 'A',
+                weight: 3,
+                note: '出たターン攻撃不可でキルターンを大幅に遅らせられる。',
+                linkedCards: [
+                  { deckId: 'complex', cardId: 'c_bonki', expectedMin: 3 }
+                ]
+              }
+            ]
+          },
+          {
+            id: 'e_comp_bolshack',
+            deckA: 'complex',
+            deckB: 'bolshack',
+            baseWinRateA: 58,
+            verified: true,
+            factors: [
+              {
+                id: 'f11',
+                title: '同期の妖精＋COMPLEXの場持ち',
+                category: '受け・耐性',
+                direction: 'A',
+                weight: 4,
+                note: '単体除去に乏しいドラゴン系に対してCOMPLEXの無敵耐性が刺さる。',
+                linkedCards: [
+                  { deckId: 'complex', cardId: 'c_comp', expectedMin: 4 },
+                  { deckId: 'complex', cardId: 'c_sync', expectedMin: 3 }
+                ]
+              },
+              {
+                id: 'f12',
+                title: 'ラフルル・ラブによる呪文封殺',
+                category: 'メタカード',
+                direction: 'B',
+                weight: 2,
+                note: 'ボルシャック側が呪文受けを止めながら押し切る裏目がある。',
+                linkedCards: [
+                  { deckId: 'bolshack', cardId: 'c_galle', expectedMin: 2 }
+                ]
+              }
+            ]
+          },
+          {
+            id: 'e_maruru_comp',
+            deckA: 'maruru',
+            deckB: 'complex',
+            baseWinRateA: 63,
+            verified: true,
+            factors: [
+              {
+                id: 'f13',
+                title: 'キーナリー着地によるCIP完全封殺',
+                category: '相性構造',
+                direction: 'A',
+                weight: 5,
+                note: 'COMPLEX側のアーテル・c0br4・ミュート等の召喚時能力がすべて止まる。',
+                linkedCards: [
+                  { deckId: 'maruru', cardId: 'c_key', expectedMin: 3 }
+                ]
+              },
+              {
+                id: 'f14',
+                title: 'ロスト・Re:ソウルでのリソース枯渇',
+                category: 'リソース差',
+                direction: 'A',
+                weight: 3,
+                note: '全ハンデスで後続と受け札を同時に奪える。',
+                linkedCards: [
+                  { deckId: 'maruru', cardId: 'c_lost', expectedMin: 3 }
+                ]
+              }
+            ]
+          },
+          {
+            id: 'e_maruru_tenmon',
+            deckA: 'maruru',
+            deckB: 'tenmon',
+            baseWinRateA: 66,
+            verified: true,
+            factors: [
+              {
+                id: 'f15',
+                title: 'ロスト・Re:ソウルによる大量手札リセット',
+                category: 'リソース差',
+                direction: 'A',
+                weight: 5,
+                note: '巨大設計図で抱えた手札を一撃で叩き落とせる構造的有利。',
+                linkedCards: [
+                  { deckId: 'maruru', cardId: 'c_lost', expectedMin: 3 },
+                  { deckId: 'tenmon', cardId: 'c_kyodai', expectedMin: 4 }
+                ]
+              },
+              {
+                id: 'f16',
+                title: 'キーナリー＋ジャオウガの安全フィニッシュ',
+                category: '相性構造',
+                direction: 'A',
+                weight: 4,
+                note: 'ヘブンズ・ゲート経由のウェルキウス連鎖をキーナリーで無力化できる。',
+                linkedCards: [
+                  { deckId: 'maruru', cardId: 'c_key', expectedMin: 3 },
+                  { deckId: 'maruru', cardId: 'c_crymax', expectedMin: 2 }
+                ]
+              }
+            ]
+          },
+          {
+            id: 'e_tenmon_fb',
+            deckA: 'tenmon',
+            deckB: 'firebird',
+            baseWinRateA: 58,
+            verified: true,
+            factors: [
+              {
+                id: 'f17',
+                title: '厚いヘブンズ・ゲート受け＋ゲンム着地',
+                category: '受け・耐性',
+                direction: 'A',
+                weight: 5,
+                note: 'コスト5以下が主体のファイアーバードに対してゲンムエンペラー着地が即詰め筋。',
+                linkedCards: [
+                  { deckId: 'tenmon', cardId: 'c_gate', expectedMin: 4 },
+                  { deckId: 'tenmon', cardId: 'c_genmu', expectedMin: 3 }
+                ]
+              },
+              {
+                id: 'f18',
+                title: '冠ラッキーによる踏み倒し妨害',
+                category: 'メタカード',
+                direction: 'B',
+                weight: 3,
+                note: '鳥側が冠ラッキーを維持しながら刻むとゲートが機能不全になる。',
+                linkedCards: [
+                  { deckId: 'firebird', cardId: 'c_crown', expectedMin: 3 }
+                ]
+              }
+            ]
+          },
+          {
+            id: 'e_tenmon_dream',
+            deckA: 'tenmon',
+            deckB: 'dreammate',
+            baseWinRateA: 72,
+            verified: true,
+            factors: [
+              {
+                id: 'f19',
+                title: 'ゲンムエンペラーによる完全ロック',
+                category: '相性構造',
+                direction: 'A',
+                weight: 5,
+                note: 'ドリームメイトの主要カードが軒並みコスト5以下のため能力がすべて消える。',
+                linkedCards: [
+                  { deckId: 'tenmon', cardId: 'c_genmu', expectedMin: 3 },
+                  { deckId: 'tenmon', cardId: 'c_welki', expectedMin: 4 }
+                ]
+              },
+              {
+                id: 'f20',
+                title: '高耐久ブロッカー群とトリガー率',
+                category: '受け・耐性',
+                direction: 'A',
+                weight: 4,
+                note: '面を止めながら巨大設計図でリソース差を広げられる。',
+                linkedCards: [
+                  { deckId: 'tenmon', cardId: 'c_gate', expectedMin: 4 }
+                ]
+              }
+            ]
+          },
+          {
+            id: 'e_bolshack_maruru',
+            deckA: 'bolshack',
+            deckB: 'maruru',
+            baseWinRateA: 57,
+            verified: true,
+            factors: [
+              {
+                id: 'f21',
+                title: 'メンデルスゾーンからの速度差と打点形成',
+                category: '速度差',
+                direction: 'A',
+                weight: 4,
+                note: 'マルル側のランプと同速以上で高パワーのドラゴンを押し付けられる。',
+                linkedCards: [
+                  { deckId: 'bolshack', cardId: 'c_mentor', expectedMin: 4 },
+                  { deckId: 'bolshack', cardId: 'c_dream', expectedMin: 4 }
+                ]
+              },
+              {
+                id: 'f22',
+                title: 'ラフルル・ラブでロストや受け呪文を封殺',
+                category: 'メタカード',
+                direction: 'A',
+                weight: 3,
+                note: 'ワンショット時に呪文トリガーを完全にケアできる。',
+                linkedCards: [
+                  { deckId: 'bolshack', cardId: 'c_galle', expectedMin: 2 }
+                ]
+              }
+            ]
+          },
+          {
+            id: 'e_bolshack_tenmon',
+            deckA: 'bolshack',
+            deckB: 'tenmon',
+            baseWinRateA: 64,
+            verified: true,
+            factors: [
+              {
+                id: 'f23',
+                title: 'ラフルル・ラブによるヘブンズ・ゲート封殺',
+                category: 'メタカード',
+                direction: 'A',
+                weight: 5,
+                note: '天門の最大の強みである呪文トリガーを封じて貫通できる。',
+                linkedCards: [
+                  { deckId: 'bolshack', cardId: 'c_galle', expectedMin: 2 },
+                  { deckId: 'bolshack', cardId: 'c_baku_hero', expectedMin: 4 }
+                ]
+              }
+            ]
+          },
+          {
+            id: 'e_dream_maruru',
+            deckA: 'dreammate',
+            deckB: 'maruru',
+            baseWinRateA: 60,
+            verified: true,
+            factors: [
+              {
+                id: 'f24',
+                title: '最速3〜4Tキルによるランプ貫通',
+                category: '速度差',
+                direction: 'A',
+                weight: 4,
+                note: 'マルル側が大型制圧札に届く前に盤面展開とEXウィン/打点で押し切る。',
+                linkedCards: [
+                  { deckId: 'dreammate', cardId: 'c_may', expectedMin: 4 },
+                  { deckId: 'dreammate', cardId: 'c_mornd', expectedMin: 4 }
+                ]
+              }
+            ]
+          },
+          {
+            id: 'e_comp_tenmon',
+            deckA: 'complex',
+            deckB: 'tenmon',
+            baseWinRateA: 50,
+            verified: true,
+            factors: [
+              {
+                id: 'f25',
+                title: '長期戦におけるCOMPLEX起動とゲンム着地の睨み合い',
+                category: '相性構造',
+                direction: 'A',
+                weight: 2,
+                note: '先に制圧条件を満たした側が勝つ五分マッチ。構築の微調整で大きく傾く。',
+                linkedCards: [
+                  { deckId: 'complex', cardId: 'c_comp', expectedMin: 4 },
+                  { deckId: 'tenmon', cardId: 'c_genmu', expectedMin: 3 }
+                ]
+              }
+            ]
+          }
+        ]
+      };
+    }
+
+    // =========================================================================
+    // 2. Application State
+    // =========================================================================
+    const state = {
+      data: createInitialData(),
+      viewMode: 'graph',       // 'graph' | 'matrix'
+      sidebarTab: 'inspector', // 'inspector' | 'alerts' | 'ranking'
+      sizeMode: 'favorableCount', // 'favorableCount' | 'avgWinRate' | 'metaWeighted'
+      minDiff: 0,
+      autoRecalc: true,
+      suspectOnly: false,
+      selectedType: 'edge',    // 'deck' | 'edge' | null
+      selectedId: 'e_fb_maruru',
+      nodePositions: {},       // persisted x, y
+      toastTimer: null
+    };
+
+    // =========================================================================
+    // 3. Domain Calculation Engine (Suspect Detection + Dynamic Win Rate + Sizing)
+    // =========================================================================
+    function getDeck(deckId) {
+      return state.data.decks.find(d => d.id === deckId);
+    }
+
+    function getCard(deckId, cardId) {
+      const deck = getDeck(deckId);
+      if (!deck) return null;
+      return deck.cards.find(c => c.id === cardId) || null;
+    }
+
+    function evaluateEdge(edge) {
+      let brokenLinks = [];
+      let totalEffectiveWeightA = 0;
+      let totalEffectiveWeightB = 0;
+      let baseWeightA = 0;
+      let baseWeightB = 0;
+
+      const evaluatedFactors = edge.factors.map(factor => {
+        const factorIssues = [];
+        let integrityRatio = 1.0;
+
+        factor.linkedCards.forEach(link => {
+          const card = getCard(link.deckId, link.cardId);
+          const deck = getDeck(link.deckId);
+          if (!card) return;
+          if (card.count < link.expectedMin) {
+            const ratio = Math.max(0, card.count / link.expectedMin);
+            integrityRatio = Math.min(integrityRatio, ratio);
+            const issue = {
+              edgeId: edge.id,
+              factorId: factor.id,
+              factorTitle: factor.title,
+              deckId: link.deckId,
+              deckName: deck ? deck.shortName : link.deckId,
+              cardId: link.cardId,
+              cardName: card.name,
+              currentCount: card.count,
+              expectedMin: link.expectedMin,
+              reason: `「${card.name}」が想定(${link.expectedMin}枚以上)を下回る ${card.count}枚 に減少`
+            };
+            factorIssues.push(issue);
+            brokenLinks.push(issue);
+          }
+        });
+
+        const effectiveWeight = state.autoRecalc
+          ? Math.max(0.5, Number((factor.weight * (0.35 + 0.65 * integrityRatio)).toFixed(2)))
+          : factor.weight;
+
+        if (factor.direction === 'A') {
+          baseWeightA += factor.weight;
+          totalEffectiveWeightA += effectiveWeight;
+        } else {
+          baseWeightB += factor.weight;
+          totalEffectiveWeightB += effectiveWeight;
+        }
+
+        return {
+          ...factor,
+          isSuspect: factorIssues.length > 0 && !edge.verifiedOverride,
+          issues: factorIssues,
+          effectiveWeight,
+          integrityRatio
+        };
+      });
+
+      const isSuspect = brokenLinks.length > 0 && !edge.verifiedOverride;
+
+      // Calculate dynamic win rate from baseWinRateA + factor weight delta
+      let winRateA = edge.baseWinRateA;
+      if (state.autoRecalc) {
+        const baseNet = baseWeightA - baseWeightB;
+        const effNet = totalEffectiveWeightA - totalEffectiveWeightB;
+        const deltaNet = effNet - baseNet;
+        // Each 1.0 net weight shift shifts win rate by ~3.5%
+        winRateA = Math.round(Math.max(20, Math.min(80, edge.baseWinRateA + deltaNet * 3.5)));
+      }
+
+      const winRateB = 100 - winRateA;
+      const diff = Math.abs(winRateA - 50);
+      const isEven = diff < 3;
+      const favoredDeckId = isEven ? null : (winRateA >= 50 ? edge.deckA : edge.deckB);
+      const unfavoredDeckId = isEven ? null : (winRateA >= 50 ? edge.deckB : edge.deckA);
+
+      // Edge thickness intensity combines win-rate delta and primary factor weight
+      const dominantWeight = favoredDeckId === edge.deckA ? totalEffectiveWeightA : totalEffectiveWeightB;
+      const intensity = isEven ? 1.5 : Math.min(10, 2 + (diff / 25) * 5.5 + (dominantWeight / 10) * 2.5);
+
+      return {
+        ...edge,
+        winRateA,
+        winRateB,
+        diff,
+        isEven,
+        favoredDeckId,
+        unfavoredDeckId,
+        intensity,
+        isSuspect,
+        brokenLinks,
+        evaluatedFactors
+      };
+    }
+
+    function computeGraphMetrics() {
+      const evaluatedEdges = state.data.edges.map(evaluateEdge);
+      const deckStats = {};
+
+      state.data.decks.forEach(deck => {
+        deckStats[deck.id] = {
+          deck,
+          favorableCount: 0,
+          unfavorableCount: 0,
+          evenCount: 0,
+          winRateSum: 0,
+          matchCount: 0,
+          weightedWinSum: 0,
+          weightedShareSum: 0,
+          suspectEdgeCount: 0
+        };
+      });
+
+      evaluatedEdges.forEach(e => {
+        const stA = deckStats[e.deckA];
+        const stB = deckStats[e.deckB];
+        if (!stA || !stB) return;
+
+        stA.winRateSum += e.winRateA;
+        stA.matchCount += 1;
+        stA.weightedWinSum += e.winRateA * stB.deck.metaShare;
+        stA.weightedShareSum += stB.deck.metaShare;
+
+        stB.winRateSum += e.winRateB;
+        stB.matchCount += 1;
+        stB.weightedWinSum += e.winRateB * stA.deck.metaShare;
+        stB.weightedShareSum += stA.deck.metaShare;
+
+        if (e.isEven) {
+          stA.evenCount += 1;
+          stB.evenCount += 1;
+        } else if (e.favoredDeckId === e.deckA) {
+          stA.favorableCount += 1;
+          stB.unfavorableCount += 1;
+        } else {
+          stB.favorableCount += 1;
+          stA.unfavorableCount += 1;
+        }
+
+        if (e.isSuspect) {
+          stA.suspectEdgeCount += 1;
+          stB.suspectEdgeCount += 1;
+        }
+      });
+
+      const nodes = state.data.decks.map(deck => {
+        const st = deckStats[deck.id];
+        const avgWinRate = st.matchCount > 0 ? st.winRateSum / st.matchCount : 50;
+        const metaWinRate = st.weightedShareSum > 0 ? st.weightedWinSum / st.weightedShareSum : 50;
+        const netFav = st.favorableCount - st.unfavorableCount;
+
+        // Radius scaling based on selected mode (33px to 58px)
+        let radius = 42;
+        if (state.sizeMode === 'favorableCount') {
+          radius = Math.max(33, Math.min(58, 36 + st.favorableCount * 6.0 - st.unfavorableCount * 1.8));
+        } else if (state.sizeMode === 'avgWinRate') {
+          radius = Math.max(33, Math.min(58, 43 + (avgWinRate - 50) * 1.35));
+        } else {
+          radius = Math.max(33, Math.min(58, 43 + (metaWinRate - 50) * 1.45));
+        }
+
+        const tierTone = avgWinRate >= 55 ? 'strong' : (avgWinRate <= 46 ? 'weak' : 'neutral');
+
+        return {
+          ...deck,
+          favorableCount: st.favorableCount,
+          unfavorableCount: st.unfavorableCount,
+          evenCount: st.evenCount,
+          netFav,
+          avgWinRate: Number(avgWinRate.toFixed(1)),
+          metaWinRate: Number(metaWinRate.toFixed(1)),
+          suspectEdgeCount: st.suspectEdgeCount,
+          radius: Math.round(radius),
+          tierTone
+        };
+      });
+
+      const suspectEdges = evaluatedEdges.filter(e => e.isSuspect);
+      return { nodes, edges: evaluatedEdges, suspectEdges };
+    }
+
+    // =========================================================================
+    // 4. Graph Rendering (D3.js SVG with curved directed arrows & drag)
+    // =========================================================================
+    let svgSelection = null;
+    let zoomGroup = null;
+    let currentMetrics = null;
+
+    function initNodePositions(nodes, width, height) {
+      const cx = width / 2;
+      const cy = height / 2;
+      const r = Math.min(width, height) * 0.33;
+      nodes.forEach((n, idx) => {
+        if (!state.nodePositions[n.id]) {
+          const angle = (idx / nodes.length) * Math.PI * 2 - Math.PI / 2;
+          state.nodePositions[n.id] = {
+            x: cx + Math.cos(angle) * r,
+            y: cy + Math.sin(angle) * r
+          };
+        }
+      });
+    }
+
+    function resetLayoutPositions() {
+      const container = document.getElementById('graphContainer');
+      const w = container.clientWidth || 800;
+      const h = container.clientHeight || 540;
+      state.nodePositions = {};
+      if (currentMetrics) {
+        initNodePositions(currentMetrics.nodes, w, h);
+      }
+      renderAll();
+    }
+
+    function initSvg() {
+      const svg = d3.select('#matchupSvg');
+      svg.selectAll('*').remove();
+
+      const defs = svg.append('defs');
+
+      const markerDefs = [
+        { id: 'arrow-normal', color: '#38bdf8', size: 12 },
+        { id: 'arrow-strong', color: '#34d399', size: 14 },
+        { id: 'arrow-suspect', color: '#f59e0b', size: 14 },
+        { id: 'arrow-selected', color: '#f8fafc', size: 15 }
+      ];
+      markerDefs.forEach(m => {
+        defs.append('marker')
+          .attr('id', m.id)
+          .attr('viewBox', '0 -6 12 12')
+          .attr('refX', 10)
+          .attr('refY', 0)
+          .attr('markerUnits', 'userSpaceOnUse')
+          .attr('markerWidth', m.size)
+          .attr('markerHeight', m.size)
+          .attr('orient', 'auto')
+          .append('path')
+          .attr('d', 'M0,-5L11,0L0,5L2.5,0Z')
+          .attr('fill', m.color);
+      });
+
+      zoomGroup = svg.append('g').attr('class', 'zoom-layer');
+      zoomGroup.append('g').attr('class', 'edges-layer');
+      zoomGroup.append('g').attr('class', 'edge-labels-layer');
+      zoomGroup.append('g').attr('class', 'nodes-layer');
+
+      const zoom = d3.zoom()
+        .scaleExtent([0.55, 2.2])
+        .on('zoom', (event) => {
+          zoomGroup.attr('transform', event.transform);
+        });
+
+      svg.call(zoom);
+      svgSelection = svg;
+    }
+
+    function computeEdgeGeometry(edge, nodeMap) {
+      const srcId = edge.isEven ? edge.deckA : edge.favoredDeckId;
+      const tgtId = edge.isEven ? edge.deckB : edge.unfavoredDeckId;
+      const srcNode = nodeMap[srcId];
+      const tgtNode = nodeMap[tgtId];
+      const p1 = state.nodePositions[srcId];
+      const p2 = state.nodePositions[tgtId];
+
+      const dx = p2.x - p1.x;
+      const dy = p2.y - p1.y;
+      const dist = Math.hypot(dx, dy) || 1;
+      const ux = dx / dist;
+      const uy = dy / dist;
+
+      // Slight perpendicular curve for readability
+      const curveOffset = Math.min(34, dist * 0.09);
+      const nx = -uy;
+      const ny = ux;
+      const midX = (p1.x + p2.x) / 2 + nx * curveOffset;
+      const midY = (p1.y + p2.y) / 2 + ny * curveOffset;
+
+      // Trim start & end by node radius (+ padding for arrow)
+      const startPad = srcNode.radius + 5;
+      const endPad = tgtNode.radius + (edge.isEven ? 5 : 11);
+
+      // Tangent direction from endpoints to control point
+      const d1x = midX - p1.x;
+      const d1y = midY - p1.y;
+      const d1 = Math.hypot(d1x, d1y) || 1;
+      const sx = p1.x + (d1x / d1) * startPad;
+      const sy = p1.y + (d1y / d1) * startPad;
+
+      const d2x = p2.x - midX;
+      const d2y = p2.y - midY;
+      const d2 = Math.hypot(d2x, d2y) || 1;
+      const ex = p2.x - (d2x / d2) * endPad;
+      const ey = p2.y - (d2y / d2) * endPad;
+
+      // Point on quadratic bezier at t = 0.5
+      const lx = 0.25 * sx + 0.5 * midX + 0.25 * ex;
+      const ly = 0.25 * sy + 0.5 * midY + 0.25 * ey;
+
+      return {
+        path: `M ${sx} ${sy} Q ${midX} ${midY} ${ex} ${ey}`,
+        labelX: lx,
+        labelY: ly,
+        srcNode,
+        tgtNode
+      };
+    }
+
+    function renderGraph(metrics) {
+      const container = document.getElementById('graphContainer');
+      const w = container.clientWidth || 800;
+      const h = container.clientHeight || 540;
+      initNodePositions(metrics.nodes, w, h);
+
+      const nodeMap = {};
+      metrics.nodes.forEach(n => { nodeMap[n.id] = n; });
+
+      const visibleEdges = metrics.edges.filter(e => e.diff >= state.minDiff || e.isSuspect);
+
+      const edgesLayer = zoomGroup.select('.edges-layer');
+      const edgeLabelsLayer = zoomGroup.select('.edge-labels-layer');
+      const nodesLayer = zoomGroup.select('.nodes-layer');
+
+      edgesLayer.selectAll('*').remove();
+      edgeLabelsLayer.selectAll('*').remove();
+      nodesLayer.selectAll('*').remove();
+
+      // Render Edges
+      visibleEdges.forEach(edge => {
+        const geom = computeEdgeGeometry(edge, nodeMap);
+        const isSelected = state.selectedType === 'edge' && state.selectedId === edge.id;
+        const isConnectedToSelectedDeck =
+          state.selectedType === 'deck' &&
+          (edge.deckA === state.selectedId || edge.deckB === state.selectedId);
+
+        let opacity = 0.78;
+        if (state.suspectOnly && !edge.isSuspect) {
+          opacity = 0.1;
+        } else if (state.selectedType === 'deck' && !isConnectedToSelectedDeck) {
+          opacity = 0.16;
+        } else if (state.selectedType === 'edge' && !isSelected) {
+          opacity = edge.isSuspect ? 0.65 : 0.28;
+        }
+        if (isSelected) opacity = 1;
+
+        const strokeColor = isSelected
+          ? '#f8fafc'
+          : edge.isSuspect
+            ? '#f59e0b'
+            : edge.isEven
+              ? '#64748b'
+              : edge.diff >= 15
+                ? '#34d399'
+                : '#38bdf8';
+
+        const markerEnd = edge.isEven
+          ? null
+          : isSelected
+            ? 'url(#arrow-selected)'
+            : edge.isSuspect
+              ? 'url(#arrow-suspect)'
+              : edge.diff >= 15
+                ? 'url(#arrow-strong)'
+                : 'url(#arrow-normal)';
+
+        const strokeWidth = edge.isEven ? 1.8 : Math.max(2.2, Math.min(9.5, edge.intensity * 0.92));
+
+        // Visible edge path
+        const pathEl = edgesLayer.append('path')
+          .attr('d', geom.path)
+          .attr('fill', 'none')
+          .attr('stroke', strokeColor)
+          .attr('stroke-width', isSelected ? strokeWidth + 1.5 : strokeWidth)
+          .attr('stroke-opacity', opacity)
+          .attr('stroke-linecap', 'round')
+          .attr('marker-end', markerEnd);
+
+        if (edge.isSuspect) {
+          pathEl.classed('edge-suspect', true);
+        } else if (edge.isEven) {
+          pathEl.attr('stroke-dasharray', '5 5');
+        }
+
+        // Invisible wide hit area for easy clicking/hovering
+        edgesLayer.append('path')
+          .attr('class', 'edge-hit-area')
+          .attr('d', geom.path)
+          .attr('fill', 'none')
+          .attr('stroke', 'transparent')
+          .attr('stroke-width', 18)
+          .on('mouseenter', (event) => showEdgeTooltip(event, edge, geom))
+          .on('mousemove', (event) => moveTooltip(event))
+          .on('mouseleave', hideTooltip)
+          .on('click', (event) => {
+            event.stopPropagation();
+            selectEntity('edge', edge.id);
+          });
+
+        // Label badge on selected, suspect, or deck-focused edges
+        if (isSelected || edge.isSuspect || isConnectedToSelectedDeck) {
+          const favRate = edge.isEven ? 50 : Math.max(edge.winRateA, edge.winRateB);
+          const badgeText = edge.isSuspect ? `⚠ ${favRate}%` : `${favRate}%`;
+
+          const labelG = edgeLabelsLayer.append('g')
+            .attr('transform', `translate(${geom.labelX}, ${geom.labelY})`)
+            .style('cursor', 'pointer')
+            .on('click', (event) => {
+              event.stopPropagation();
+              selectEntity('edge', edge.id);
+            });
+
+          labelG.append('rect')
+            .attr('x', edge.isSuspect ? -26 : -19)
+            .attr('y', -10)
+            .attr('width', edge.isSuspect ? 52 : 38)
+            .attr('height', 20)
+            .attr('rx', 10)
+            .attr('fill', edge.isSuspect ? '#451a03' : '#0f172a')
+            .attr('stroke', edge.isSuspect ? '#f59e0b' : (isSelected ? '#f8fafc' : '#334155'))
+            .attr('stroke-width', 1.4);
+
+          labelG.append('text')
+            .attr('text-anchor', 'middle')
+            .attr('dy', '0.35em')
+            .attr('font-size', '10px')
+            .attr('font-weight', '700')
+            .attr('fill', edge.isSuspect ? '#fcd34d' : '#e2e8f0')
+            .text(badgeText);
+        }
+      });
+
+      // Render Nodes
+      metrics.nodes.forEach(node => {
+        const pos = state.nodePositions[node.id];
+        const isSelected = state.selectedType === 'deck' && state.selectedId === node.id;
+
+        const g = nodesLayer.append('g')
+          .attr('class', 'node-group')
+          .attr('transform', `translate(${pos.x}, ${pos.y})`)
+          .on('mouseenter', (event) => showNodeTooltip(event, node))
+          .on('mousemove', (event) => moveTooltip(event))
+          .on('mouseleave', hideTooltip)
+          .on('click', (event) => {
+            event.stopPropagation();
+            selectEntity('deck', node.id);
+          });
+
+        // Drag support
+        const drag = d3.drag()
+          .on('drag', (event) => {
+            state.nodePositions[node.id] = { x: event.x, y: event.y };
+            renderGraph(currentMetrics);
+          });
+        g.call(drag);
+
+        // Outer advantage aura ring
+        const ringColor = node.tierTone === 'strong'
+          ? '#10b981'
+          : node.tierTone === 'weak'
+            ? '#f43f5e'
+            : '#38bdf8';
+
+        g.append('circle')
+          .attr('r', node.radius + (isSelected ? 7 : 4))
+          .attr('fill', ringColor)
+          .attr('fill-opacity', isSelected ? 0.24 : 0.1)
+          .attr('stroke', isSelected ? '#f8fafc' : ringColor)
+          .attr('stroke-width', isSelected ? 2.5 : 1.2)
+          .attr('stroke-opacity', isSelected ? 1 : 0.45);
+
+        // Main deck circle
+        g.append('circle')
+          .attr('r', node.radius)
+          .attr('fill', '#0f172a')
+          .attr('stroke', node.color)
+          .attr('stroke-width', 3);
+
+        // Inner colored top accent
+        g.append('circle')
+          .attr('r', Math.max(4, node.radius - 5))
+          .attr('fill', node.color)
+          .attr('fill-opacity', 0.14);
+
+        // Deck short name
+        g.append('text')
+          .attr('text-anchor', 'middle')
+          .attr('dy', '-0.25em')
+          .attr('font-size', node.radius >= 46 ? '11px' : (node.radius >= 38 ? '9.5px' : '8.5px'))
+          .attr('font-weight', '700')
+          .attr('fill', '#f8fafc')
+          .text(node.shortName);
+
+        // Sub-metric inside node
+        const metricLabel = state.sizeMode === 'favorableCount'
+          ? `有利 ${node.favorableCount} / 不利 ${node.unfavorableCount}`
+          : state.sizeMode === 'avgWinRate'
+            ? `平均 ${node.avgWinRate}%`
+            : `加重 ${node.metaWinRate}%`;
+
+        g.append('text')
+          .attr('text-anchor', 'middle')
+          .attr('dy', '1.15em')
+          .attr('font-size', '9.5px')
+          .attr('font-weight', '600')
+          .attr('fill', node.tierTone === 'strong' ? '#6ee7b7' : (node.tierTone === 'weak' ? '#fda4af' : '#94a3b8'))
+          .text(metricLabel);
+
+        // Suspect badge on node if any connected edge is suspect
+        if (node.suspectEdgeCount > 0) {
+          const bx = node.radius * 0.72;
+          const by = -node.radius * 0.72;
+          g.append('circle')
+            .attr('cx', bx)
+            .attr('cy', by)
+            .attr('r', 10)
+            .attr('fill', '#f59e0b')
+            .attr('stroke', '#0b1120')
+            .attr('stroke-width', 2);
+          g.append('text')
+            .attr('x', bx)
+            .attr('y', by)
+            .attr('text-anchor', 'middle')
+            .attr('dy', '0.35em')
+            .attr('font-size', '10px')
+            .attr('font-weight', '800')
+            .attr('fill', '#0b1120')
+            .text('!');
+        }
+      });
+    }
+
+    // =========================================================================
+    // 5. Tooltip Helpers
+    // =========================================================================
+    function showNodeTooltip(event, node) {
+      const tip = document.getElementById('graphTooltip');
+      tip.innerHTML = `
+        <div class="font-bold text-white flex items-center gap-1.5">
+          <span class="w-2.5 h-2.5 rounded-full inline-block" style="background:${node.color}"></span>
+          ${escapeHtml(node.name)}
+        </div>
+        <div class="text-[11px] text-slate-400 mb-1.5">${escapeHtml(node.archetype)}・シェア ${node.metaShare}%</div>
+        <div class="grid grid-cols-2 gap-x-3 gap-y-0.5 text-[11px]">
+          <span class="text-slate-400">有利 / 不利:</span>
+          <span class="font-semibold text-emerald-300">${node.favorableCount}勝 / ${node.unfavorableCount}敗</span>
+          <span class="text-slate-400">平均勝率:</span>
+          <span class="font-semibold text-cyan-300">${node.avgWinRate}%</span>
+          <span class="text-slate-400">シェア加重勝率:</span>
+          <span class="font-semibold text-indigo-300">${node.metaWinRate}%</span>
+        </div>
+        <div class="mt-1.5 pt-1 border-t border-slate-700/70 text-[10px] text-slate-400">クリックでデッキリスト編集・詳細表示</div>
+      `;
+      tip.classList.remove('hidden');
+      moveTooltip(event);
+    }
+
+    function showEdgeTooltip(event, edge, geom) {
+      const tip = document.getElementById('graphTooltip');
+      const deckA = getDeck(edge.deckA);
+      const deckB = getDeck(edge.deckB);
+      const topFactor = edge.evaluatedFactors[0];
+      tip.innerHTML = `
+        <div class="font-bold text-white mb-0.5">
+          ${escapeHtml(deckA.shortName)} <span class="text-cyan-400">${edge.winRateA}%</span> vs <span class="text-rose-400">${edge.winRateB}%</span> ${escapeHtml(deckB.shortName)}
+        </div>
+        ${edge.isSuspect ? `<div class="text-amber-300 font-semibold text-[11px] mb-1">⚠ リスト変更により前提が崩れています (${edge.brokenLinks.length}件)</div>` : ''}
+        <div class="text-[11px] text-slate-300">主根拠: ${topFactor ? escapeHtml(topFactor.title) : '—'}</div>
+        <div class="mt-1 pt-1 border-t border-slate-700/70 text-[10px] text-slate-400">線の太さ: 強度 ${edge.intensity.toFixed(1)} / クリックで根拠を編集</div>
+      `;
+      tip.classList.remove('hidden');
+      moveTooltip(event);
+    }
+
+    function moveTooltip(event) {
+      const tip = document.getElementById('graphTooltip');
+      const rect = document.getElementById('graphContainer').getBoundingClientRect();
+      let left = event.clientX - rect.left + 14;
+      let top = event.clientY - rect.top + 14;
+      if (left + 260 > rect.width) left = Math.max(8, left - 270);
+      if (top + 140 > rect.height) top = Math.max(8, top - 140);
+      tip.style.left = `${left}px`;
+      tip.style.top = `${top}px`;
+    }
+
+    function hideTooltip() {
+      document.getElementById('graphTooltip').classList.add('hidden');
+    }
+
+    // =========================================================================
+    // 6. Matrix Table Renderer
+    // =========================================================================
+    function renderMatrix(metrics) {
+      const wrap = document.getElementById('matrixTableWrap');
+      const decks = metrics.nodes;
+
+      const edgeLookup = {};
+      metrics.edges.forEach(e => {
+        edgeLookup[`${e.deckA}__${e.deckB}`] = { edge: e, rate: e.winRateA };
+        edgeLookup[`${e.deckB}__${e.deckA}`] = { edge: e, rate: e.winRateB };
+      });
+
+      let html = '<table class="w-full text-xs border-collapse">';
+      html += '<thead><tr class="border-b border-slate-800 bg-slate-900/90">';
+      html += '<th class="p-3 text-left text-slate-400 font-semibold sticky left-0 bg-slate-900">デッキ \\ 対面</th>';
+      decks.forEach(d => {
+        html += `<th class="p-2.5 text-center font-semibold text-slate-200 whitespace-nowrap">
+          <div class="inline-flex items-center gap-1.5">
+            <span class="w-2 h-2 rounded-full" style="background:${d.color}"></span>
+            ${escapeHtml(d.shortName)}
+          </div>
+        </th>`;
+      });
+      html += '<th class="p-2.5 text-center font-semibold text-cyan-300 whitespace-nowrap">平均勝率</th>';
+      html += '</tr></thead><tbody>';
+
+      decks.forEach(rowDeck => {
+        html += `<tr class="border-b border-slate-800/70 hover:bg-slate-800/30">`;
+        html += `<td class="p-2.5 font-semibold text-slate-100 whitespace-nowrap sticky left-0 bg-slate-900/95 border-r border-slate-800">
+          <button type="button" data-select-deck="${rowDeck.id}" class="flex items-center gap-2 hover:text-cyan-300 transition text-left">
+            <span class="w-2.5 h-2.5 rounded-full shrink-0" style="background:${rowDeck.color}"></span>
+            <span>${escapeHtml(rowDeck.shortName)}</span>
+          </button>
+        </td>`;
+
+        decks.forEach(colDeck => {
+          if (rowDeck.id === colDeck.id) {
+            html += `<td class="p-2.5 text-center text-slate-600 bg-slate-950/40">—</td>`;
+            return;
+          }
+          const match = edgeLookup[`${rowDeck.id}__${colDeck.id}`];
+          if (!match) {
+            html += `<td class="p-2.5 text-center text-slate-600">未登録</td>`;
+            return;
+          }
+          const { edge, rate } = match;
+          const cellBg = edge.isSuspect
+            ? 'bg-amber-500/20 text-amber-200 ring-1 ring-inset ring-amber-400/60'
+            : rate >= 55
+              ? 'bg-emerald-500/15 text-emerald-300'
+              : rate <= 45
+                ? 'bg-rose-500/15 text-rose-300'
+                : 'bg-slate-800/40 text-slate-300';
+
+          const isSelected = state.selectedType === 'edge' && state.selectedId === edge.id;
+          html += `<td class="p-1.5 text-center">
+            <button type="button" data-select-edge="${edge.id}" class="w-full py-1.5 px-2 rounded-lg font-mono font-bold transition hover:brightness-125 ${cellBg} ${isSelected ? 'ring-2 ring-white' : ''}">
+              ${edge.isSuspect ? '⚠ ' : ''}${rate}%
+            </button>
+          </td>`;
+        });
+
+        html += `<td class="p-2.5 text-center font-mono font-bold text-cyan-300">${rowDeck.avgWinRate}%</td>`;
+        html += '</tr>';
+      });
+
+      html += '</tbody></table>';
+      wrap.innerHTML = html;
+
+      wrap.querySelectorAll('[data-select-edge]').forEach(btn => {
+        btn.addEventListener('click', () => selectEntity('edge', btn.dataset.selectEdge));
+      });
+      wrap.querySelectorAll('[data-select-deck]').forEach(btn => {
+        btn.addEventListener('click', () => selectEntity('deck', btn.dataset.selectDeck));
+      });
+    }
+
+    // =========================================================================
+    // 7. Right Sidebar Renderer (Inspector / Suspect Alerts / Meta Ranking)
+    // =========================================================================
+    function renderSidebar(metrics) {
+      const container = document.getElementById('sidebarContent');
+
+      // Update header & tab badges
+      const suspectCount = metrics.suspectEdges.length;
+      document.getElementById('tabAlertCount').textContent = String(suspectCount);
+      document.getElementById('suspectCountBadge').textContent = String(suspectCount);
+      const pill = document.getElementById('btnSuspectPill');
+      if (suspectCount > 0) {
+        pill.classList.remove('hidden');
+        pill.classList.add('inline-flex');
+      } else {
+        pill.classList.add('hidden');
+        pill.classList.remove('inline-flex');
+      }
+
+      // Highlight active tab
+      ['tabInspector', 'tabAlerts', 'tabRanking'].forEach(id => {
+        const el = document.getElementById(id);
+        const active =
+          (id === 'tabInspector' && state.sidebarTab === 'inspector') ||
+          (id === 'tabAlerts' && state.sidebarTab === 'alerts') ||
+          (id === 'tabRanking' && state.sidebarTab === 'ranking');
+        el.className = active
+          ? 'flex-1 py-2.5 text-center border-b-2 border-cyan-500 text-cyan-300 font-semibold transition'
+          : 'flex-1 py-2.5 text-center border-b-2 border-transparent text-slate-400 hover:text-slate-200 transition';
+      });
+
+      if (state.sidebarTab === 'alerts') {
+        renderAlertsTab(container, metrics);
+      } else if (state.sidebarTab === 'ranking') {
+        renderRankingTab(container, metrics);
+      } else {
+        renderInspectorTab(container, metrics);
+      }
+    }
+
+    function renderInspectorTab(container, metrics) {
+      if (state.selectedType === 'edge') {
+        const edge = metrics.edges.find(e => e.id === state.selectedId);
+        if (edge) {
+          renderEdgeInspector(container, edge);
+          return;
+        }
+      }
+      if (state.selectedType === 'deck') {
+        const node = metrics.nodes.find(n => n.id === state.selectedId);
+        if (node) {
+          renderDeckInspector(container, node, metrics);
+          return;
+        }
+      }
+      container.innerHTML = `<div class="text-xs text-slate-400 py-8 text-center">グラフ上のデッキノードまたは相性エッジをクリックしてください。</div>`;
+    }
+
+    function renderEdgeInspector(container, edge) {
+      const deckA = getDeck(edge.deckA);
+      const deckB = getDeck(edge.deckB);
+
+      const suspectBanner = edge.isSuspect
+        ? `<div class="rounded-xl p-3 bg-amber-500/15 border border-amber-500/50 space-y-2">
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-xs font-bold text-amber-300">⚠ 疑わしいエッジ（前提カード変更）</span>
+              <button type="button" id="btnVerifyEdge" class="px-2 py-0.5 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 text-[11px] font-bold transition">再検証済みにする</button>
+            </div>
+            <ul class="text-[11px] text-amber-100/90 space-y-1 list-disc pl-4">
+              ${edge.brokenLinks.map(b => `<li>${escapeHtml(b.deckName)}：${escapeHtml(b.reason)}</li>`).join('')}
+            </ul>
+          </div>`
+        : (edge.verifiedOverride
+          ? `<div class="rounded-lg px-3 py-2 bg-emerald-500/10 border border-emerald-500/30 text-[11px] text-emerald-300 flex items-center justify-between">
+              <span>✓ リスト変更後の再検証が完了しています</span>
+              <button type="button" id="btnUnverifyEdge" class="underline text-slate-400 hover:text-slate-200">警告を戻す</button>
+            </div>`
+          : '');
+
+      const factorsHtml = edge.evaluatedFactors.map(f => {
+        const ownerDeck = f.direction === 'A' ? deckA : deckB;
+        const linkedHtml = f.linkedCards.map(link => {
+          const card = getCard(link.deckId, link.cardId);
+          const dk = getDeck(link.deckId);
+          if (!card) return '';
+          const ok = card.count >= link.expectedMin;
+          return `
+            <button type="button" data-jump-deck="${link.deckId}" class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[11px] border transition ${
+              ok
+                ? 'bg-slate-900 border-slate-700 text-slate-200 hover:border-cyan-500'
+                : 'bg-amber-500/20 border-amber-400 text-amber-200 hover:bg-amber-500/30'
+            }">
+              <span>${ok ? '●' : '⚠'}</span>
+              <span>${escapeHtml(dk.shortName)}: ${escapeHtml(card.name)}</span>
+              <span class="font-mono font-bold">${card.count}枚</span>
+              <span class="text-[10px] opacity-75">(想定${link.expectedMin}+)</span>
+            </button>
+          `;
+        }).join('');
+
+        return `
+          <div class="rounded-xl p-3 bg-slate-900/90 border ${f.isSuspect ? 'border-amber-500/60' : 'border-slate-800'} space-y-2">
+            <div class="flex items-start justify-between gap-2">
+              <div>
+                <div class="flex items-center gap-1.5 flex-wrap">
+                  <span class="text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-800 text-cyan-300 border border-slate-700">${escapeHtml(f.category)}</span>
+                  <span class="text-[10px] font-semibold px-1.5 py-0.5 rounded" style="background:${ownerDeck.color}22;color:${ownerDeck.color};border:1px solid ${ownerDeck.color}55">${escapeHtml(ownerDeck.shortName)} 有利要因</span>
+                </div>
+                <h4 class="text-xs font-bold text-white mt-1.5">${escapeHtml(f.title)}</h4>
+              </div>
+              <div class="text-right shrink-0">
+                <div class="text-[10px] text-slate-400">重み</div>
+                <div class="text-sm font-mono font-bold ${f.isSuspect ? 'text-amber-300' : 'text-cyan-300'}">${f.effectiveWeight.toFixed(1)} <span class="text-[10px] text-slate-500">/ 5</span></div>
+              </div>
+            </div>
+            <p class="text-[11px] text-slate-300 leading-relaxed">${escapeHtml(f.note)}</p>
+
+            <!-- Weight slider -->
+            <div class="flex items-center gap-2 pt-1">
+              <span class="text-[10px] text-slate-400">基準重み:</span>
+              <input type="range" min="1" max="5" step="1" value="${f.weight}" data-factor-weight="${f.id}" class="flex-1 accent-cyan-500 h-1.5" />
+              <span class="text-[11px] font-mono text-slate-300 w-5 text-right">${f.weight}</span>
+            </div>
+
+            <!-- Linked decklist cards -->
+            <div class="pt-1.5 border-t border-slate-800/80">
+              <div class="text-[10px] text-slate-400 mb-1">紐づけカード（クリックでリスト編集へ）:</div>
+              <div class="flex flex-wrap gap-1.5">${linkedHtml}</div>
+            </div>
+          </div>
+        `;
+      }).join('');
+
+      container.innerHTML = `
+        <div class="space-y-4">
+          <div class="rounded-xl p-3.5 bg-slate-900 border border-slate-800 space-y-3">
+            <div class="flex items-center justify-between text-[11px] text-slate-400">
+              <span>相性エッジ詳細</span>
+              <span class="font-mono text-cyan-300">線の太さ強度: ${edge.intensity.toFixed(1)}</span>
+            </div>
+
+            <div class="flex items-center justify-between gap-2">
+              <button type="button" data-jump-deck="${deckA.id}" class="flex-1 text-left p-2 rounded-lg bg-slate-950/70 hover:bg-slate-800 border border-slate-800 transition">
+                <div class="text-[11px] font-bold truncate" style="color:${deckA.color}">${escapeHtml(deckA.shortName)}</div>
+                <div class="text-lg font-mono font-bold text-white">${edge.winRateA}%</div>
+              </button>
+              <span class="text-xs font-bold text-slate-500">VS</span>
+              <button type="button" data-jump-deck="${deckB.id}" class="flex-1 text-right p-2 rounded-lg bg-slate-950/70 hover:bg-slate-800 border border-slate-800 transition">
+                <div class="text-[11px] font-bold truncate" style="color:${deckB.color}">${escapeHtml(deckB.shortName)}</div>
+                <div class="text-lg font-mono font-bold text-white">${edge.winRateB}%</div>
+              </button>
+            </div>
+
+            <!-- Win Rate Bar -->
+            <div class="h-2.5 w-full rounded-full overflow-hidden flex bg-slate-800">
+              <div style="width:${edge.winRateA}%;background:${deckA.color}" class="transition-all duration-300"></div>
+              <div style="width:${edge.winRateB}%;background:${deckB.color}" class="transition-all duration-300"></div>
+            </div>
+          </div>
+
+          ${suspectBanner}
+
+          <div class="space-y-2.5">
+            <div class="flex items-center justify-between">
+              <h3 class="text-xs font-bold text-slate-200">有利・不利の根拠（${edge.evaluatedFactors.length}件）</h3>
+              <span class="text-[10px] text-slate-400">重み変更で線の太さが即時変化</span>
+            </div>
+            ${factorsHtml}
+          </div>
+        </div>
+      `;
+
+      // Wire events
+      container.querySelectorAll('[data-jump-deck]').forEach(btn => {
+        btn.addEventListener('click', () => selectEntity('deck', btn.dataset.jumpDeck));
+      });
+      container.querySelectorAll('[data-factor-weight]').forEach(input => {
+        input.addEventListener('input', (e) => {
+          const factorId = input.dataset.factorWeight;
+          const rawEdge = state.data.edges.find(ed => ed.id === edge.id);
+          const f = rawEdge.factors.find(x => x.id === factorId);
+          if (f) {
+            f.weight = Number(e.target.value);
+            renderAll();
+          }
+        });
+      });
+
+      const verifyBtn = document.getElementById('btnVerifyEdge');
+      if (verifyBtn) {
+        verifyBtn.addEventListener('click', () => {
+          const rawEdge = state.data.edges.find(ed => ed.id === edge.id);
+          rawEdge.verifiedOverride = true;
+          showToast('このエッジを再検証済みとしてマークしました。');
+          renderAll();
+        });
+      }
+
+      const unverifyBtn = document.getElementById('btnUnverifyEdge');
+      if (unverifyBtn) {
+        unverifyBtn.addEventListener('click', () => {
+          const rawEdge = state.data.edges.find(ed => ed.id === edge.id);
+          rawEdge.verifiedOverride = false;
+          renderAll();
+        });
+      }
+    }
+
+    function renderDeckInspector(container, node, metrics) {
+      const relatedEdges = metrics.edges.filter(e => e.deckA === node.id || e.deckB === node.id);
+
+      const cardsHtml = node.cards.map(c => {
+        const diff = c.count - c.baseCount;
+        const diffBadge = diff === 0
+          ? ''
+          : `<span class="text-[10px] font-mono font-bold px-1 rounded ${diff < 0 ? 'bg-amber-500/20 text-amber-300' : 'bg-emerald-500/20 text-emerald-300'}">${diff > 0 ? '+' : ''}${diff}</span>`;
+        return `
+          <div class="flex items-center justify-between gap-2 py-1.5 px-2.5 rounded-lg bg-slate-900 border border-slate-800/90">
+            <div class="min-w-0">
+              <div class="flex items-center gap-1.5">
+                <span class="text-xs font-medium text-slate-100 truncate">${escapeHtml(c.name)}</span>
+                ${diffBadge}
+              </div>
+              <span class="text-[10px] text-slate-400">${escapeHtml(c.role)}</span>
+            </div>
+            <div class="flex items-center gap-1.5 shrink-0">
+              <button type="button" data-card-dec="${c.id}" class="w-6 h-6 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs flex items-center justify-center">−</button>
+              <span class="w-5 text-center font-mono text-xs font-bold text-white">${c.count}</span>
+              <button type="button" data-card-inc="${c.id}" class="w-6 h-6 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs flex items-center justify-center">＋</button>
+            </div>
+          </div>
+        `;
+      }).join('');
+
+      const matchupsHtml = relatedEdges.map(e => {
+        const isA = e.deckA === node.id;
+        const opp = getDeck(isA ? e.deckB : e.deckA);
+        const rate = isA ? e.winRateA : e.winRateB;
+        const tone = rate >= 55 ? 'text-emerald-300' : (rate <= 45 ? 'text-rose-300' : 'text-slate-300');
+        return `
+          <button type="button" data-jump-edge="${e.id}" class="w-full flex items-center justify-between px-2.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 border ${e.isSuspect ? 'border-amber-500/60' : 'border-slate-800'} transition text-left">
+            <div class="flex items-center gap-2 min-w-0">
+              <span class="w-2 h-2 rounded-full shrink-0" style="background:${opp.color}"></span>
+              <span class="text-xs text-slate-200 truncate">vs ${escapeHtml(opp.shortName)}</span>
+              ${e.isSuspect ? '<span class="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 font-bold">⚠ 要再検証</span>' : ''}
+            </div>
+            <span class="font-mono text-xs font-bold ${tone}">${rate}%</span>
+          </button>
+        `;
+      }).join('');
+
+      container.innerHTML = `
+        <div class="space-y-4">
+          <div class="rounded-xl p-3.5 bg-slate-900 border border-slate-800 space-y-3">
+            <div class="flex items-start justify-between gap-2">
+              <div>
+                <div class="flex items-center gap-2">
+                  <span class="w-3 h-3 rounded-full" style="background:${node.color}"></span>
+                  <h2 class="text-sm font-bold text-white">${escapeHtml(node.name)}</h2>
+                </div>
+                <p class="text-[11px] text-slate-400 mt-0.5">${escapeHtml(node.archetype)} ・ Rev.${node.revision}</p>
+              </div>
+              <span class="text-[11px] font-mono px-2 py-0.5 rounded bg-slate-800 text-cyan-300">半径 ${node.radius}px</span>
+            </div>
+
+            <div class="grid grid-cols-3 gap-2 text-center">
+              <div class="p-2 rounded-lg bg-slate-950/70 border border-slate-800">
+                <div class="text-[10px] text-slate-400">有利 / 不利</div>
+                <div class="text-xs font-bold text-emerald-300 mt-0.5">${node.favorableCount} / ${node.unfavorableCount}</div>
+              </div>
+              <div class="p-2 rounded-lg bg-slate-950/70 border border-slate-800">
+                <div class="text-[10px] text-slate-400">平均勝率</div>
+                <div class="text-xs font-mono font-bold text-cyan-300 mt-0.5">${node.avgWinRate}%</div>
+              </div>
+              <div class="p-2 rounded-lg bg-slate-950/70 border border-slate-800">
+                <div class="text-[10px] text-slate-400">シェア加重</div>
+                <div class="text-xs font-mono font-bold text-indigo-300 mt-0.5">${node.metaWinRate}%</div>
+              </div>
+            </div>
+
+            <!-- Meta share slider -->
+            <div class="flex items-center gap-2 pt-1">
+              <span class="text-[11px] text-slate-400">環境シェア:</span>
+              <input id="rangeDeckShare" type="range" min="2" max="40" step="1" value="${node.metaShare}" class="flex-1 accent-indigo-500 h-1.5" />
+              <span class="font-mono text-xs font-bold text-indigo-300 w-9 text-right">${node.metaShare}%</span>
+            </div>
+          </div>
+
+          <!-- Decklist Editor -->
+          <div class="space-y-2">
+            <div class="flex items-center justify-between">
+              <h3 class="text-xs font-bold text-slate-200">主要カードリスト（枚数変更で相性連動）</h3>
+              <span class="text-[10px] text-amber-300">枚数を減らして検証</span>
+            </div>
+            <div class="space-y-1.5">${cardsHtml}</div>
+          </div>
+
+          <!-- Connected Matchups -->
+          <div class="space-y-2">
+            <h3 class="text-xs font-bold text-slate-200">このデッキの相性一覧</h3>
+            <div class="space-y-1.5">${matchupsHtml}</div>
+          </div>
+        </div>
+      `;
+
+      // Wire decklist controls
+      container.querySelectorAll('[data-card-dec]').forEach(btn => {
+        btn.addEventListener('click', () => updateCardCount(node.id, btn.dataset.cardDec, -1));
+      });
+      container.querySelectorAll('[data-card-inc]').forEach(btn => {
+        btn.addEventListener('click', () => updateCardCount(node.id, btn.dataset.cardInc, +1));
+      });
+      container.querySelectorAll('[data-jump-edge]').forEach(btn => {
+        btn.addEventListener('click', () => selectEntity('edge', btn.dataset.jumpEdge));
+      });
+
+      const shareRange = document.getElementById('rangeDeckShare');
+      if (shareRange) {
+        shareRange.addEventListener('input', (e) => {
+          const rawDeck = getDeck(node.id);
+          rawDeck.metaShare = Number(e.target.value);
+          renderAll();
+        });
+      }
+    }
+
+    function renderAlertsTab(container, metrics) {
+      if (metrics.suspectEdges.length === 0) {
+        container.innerHTML = `
+          <div class="rounded-xl p-5 bg-slate-900/70 border border-slate-800 text-center space-y-2.5">
+            <div class="text-2xl">✓</div>
+            <div class="text-xs font-bold text-emerald-300">現在、疑わしいエッジはありません</div>
+            <p class="text-[11px] text-slate-400 leading-relaxed">
+              いずれかのデッキノードを選択して主要カードの枚数を変更するか、上部の「リスト変更デモ」を押すと、前提が崩れたエッジが自動検知・強調されます。
+            </p>
+          </div>
+        `;
+        return;
+      }
+
+      const items = metrics.suspectEdges.map(e => {
+        const dA = getDeck(e.deckA);
+        const dB = getDeck(e.deckB);
+        return `
+          <button type="button" data-alert-edge="${e.id}" class="w-full text-left rounded-xl p-3 bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/40 transition space-y-1.5">
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-xs font-bold text-amber-200">⚠ ${escapeHtml(dA.shortName)} vs ${escapeHtml(dB.shortName)}</span>
+              <span class="font-mono text-[11px] font-bold text-white">${e.winRateA}% - ${e.winRateB}%</span>
+            </div>
+            <ul class="text-[11px] text-amber-100/85 space-y-0.5 list-disc pl-4">
+              ${e.brokenLinks.map(b => `<li>${escapeHtml(b.deckName)}：${escapeHtml(b.reason)}</li>`).join('')}
+            </ul>
+          </button>
+        `;
+      }).join('');
+
+      container.innerHTML = `
+        <div class="space-y-3">
+          <p class="text-[11px] text-slate-400">デッキリストの変更により、有利根拠の前提カード枚数を満たさなくなった相性エッジです。</p>
+          ${items}
+        </div>
+      `;
+
+      container.querySelectorAll('[data-alert-edge]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          state.sidebarTab = 'inspector';
+          selectEntity('edge', btn.dataset.alertEdge);
+        });
+      });
+    }
+
+    function renderRankingTab(container, metrics) {
+      const sorted = [...metrics.nodes].sort((a, b) => {
+        if (state.sizeMode === 'favorableCount') return b.netFav - a.netFav || b.avgWinRate - a.avgWinRate;
+        if (state.sizeMode === 'avgWinRate') return b.avgWinRate - a.avgWinRate;
+        return b.metaWinRate - a.metaWinRate;
+      });
+
+      container.innerHTML = `
+        <div class="space-y-2.5">
+          <p class="text-[11px] text-slate-400">現在のサイズ基準に応じた立ち位置ランキング（ノードサイズ連動）。</p>
+          ${sorted.map((n, i) => `
+            <button type="button" data-rank-deck="${n.id}" class="w-full text-left p-3 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-800 flex items-center justify-between gap-3 transition">
+              <div class="flex items-center gap-2.5 min-w-0">
+                <span class="w-6 h-6 rounded-full bg-slate-800 text-xs font-mono font-bold text-cyan-300 flex items-center justify-center shrink-0">${i + 1}</span>
+                <div class="min-w-0">
+                  <div class="text-xs font-bold text-white truncate flex items-center gap-1.5">
+                    <span class="w-2 h-2 rounded-full shrink-0" style="background:${n.color}"></span>
+                    ${escapeHtml(n.shortName)}
+                  </div>
+                  <div class="text-[10px] text-slate-400">有利 ${n.favorableCount} / 不利 ${n.unfavorableCount} ・ シェア ${n.metaShare}%</div>
+                </div>
+              </div>
+              <div class="text-right shrink-0">
+                <div class="text-xs font-mono font-bold text-emerald-300">${state.sizeMode === 'metaWeighted' ? n.metaWinRate : n.avgWinRate}%</div>
+                <div class="text-[10px] text-slate-500">半径 ${n.radius}px</div>
+              </div>
+            </button>
+          `).join('')}
+        </div>
+      `;
+
+      container.querySelectorAll('[data-rank-deck]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          state.sidebarTab = 'inspector';
+          selectEntity('deck', btn.dataset.rankDeck);
+        });
+      });
+    }
+
+    // =========================================================================
+    // 8. State Mutations & Demo Actions
+    // =========================================================================
+    function updateCardCount(deckId, cardId, delta) {
+      const deck = getDeck(deckId);
+      const card = getCard(deckId, cardId);
+      if (!deck || !card) return;
+      const next = Math.max(0, Math.min(4, card.count + delta));
+      if (next === card.count) return;
+      card.count = next;
+      deck.revision += 1;
+
+      // Reset verification overrides on edges touching this deck
+      state.data.edges.forEach(e => {
+        if (e.deckA === deckId || e.deckB === deckId) {
+          e.verifiedOverride = false;
+        }
+      });
+
+      const metrics = computeGraphMetrics();
+      const affected = metrics.suspectEdges.filter(e =>
+        e.brokenLinks.some(b => b.deckId === deckId && b.cardId === cardId)
+      );
+
+      if (affected.length > 0) {
+        showToast(`⚠ 「${card.name}」の枚数変更(${next}枚)により、${affected.length}件の相性エッジが要再検証になりました。`);
+      }
+
+      renderAll();
+    }
+
+    function runListChangeDemo() {
+      // Simulate Firebird cutting 冠ラッキー 4 -> 1 & Maruru cutting ロスト・Re:ソウル 3 -> 1
+      const fb = getDeck('firebird');
+      const crown = getCard('firebird', 'c_crown');
+      if (crown) {
+        crown.count = 1;
+        fb.revision += 1;
+      }
+      const maruru = getDeck('maruru');
+      const lost = getCard('maruru', 'c_lost');
+      if (lost) {
+        lost.count = 1;
+        maruru.revision += 1;
+      }
+      state.data.edges.forEach(e => { e.verifiedOverride = false; });
+      state.sidebarTab = 'alerts';
+      showToast('🧪 リスト変更デモ適用：ファイアーバードの「冠ラッキー(4→1)」とマルルの「ロスト・Re:ソウル(3→1)」を変更しました。関連エッジが強調され、ノードサイズも再計算されています。');
+      renderAll();
+    }
+
+    function resetAll() {
+      state.data = createInitialData();
+      state.minDiff = 0;
+      state.suspectOnly = false;
+      state.autoRecalc = true;
+      state.selectedType = 'edge';
+      state.selectedId = 'e_fb_maruru';
+      state.sidebarTab = 'inspector';
+      document.getElementById('rangeMinDiff').value = '0';
+      document.getElementById('labelMinDiff').textContent = '全表示';
+      document.getElementById('chkAutoRecalc').checked = true;
+      document.getElementById('chkSuspectOnly').checked = false;
+      showToast('初期データにリセットしました。');
+      renderAll();
+    }
+
+    function selectEntity(type, id) {
+      state.selectedType = type;
+      state.selectedId = id;
+      state.sidebarTab = 'inspector';
+      renderAll();
+    }
+
+    function showToast(msg) {
+      const box = document.getElementById('toastBox');
+      box.textContent = msg;
+      box.classList.remove('hidden');
+      if (state.toastTimer) clearTimeout(state.toastTimer);
+      state.toastTimer = setTimeout(() => {
+        box.classList.add('hidden');
+      }, 5200);
+    }
+
+    function escapeHtml(str) {
+      return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    function renderAll() {
+      currentMetrics = computeGraphMetrics();
+      if (state.viewMode === 'graph') {
+        document.getElementById('graphContainer').classList.remove('hidden');
+        document.getElementById('matrixContainer').classList.add('hidden');
+        renderGraph(currentMetrics);
+      } else {
+        document.getElementById('graphContainer').classList.add('hidden');
+        document.getElementById('matrixContainer').classList.remove('hidden');
+        renderMatrix(currentMetrics);
+      }
+      renderSidebar(currentMetrics);
+    }
+
+    // =========================================================================
+    // 9. Event Listeners & Boot
+    // =========================================================================
+    window.addEventListener('DOMContentLoaded', () => {
+      initSvg();
+
+      document.getElementById('btnViewGraph').addEventListener('click', () => {
+        state.viewMode = 'graph';
+        document.getElementById('btnViewGraph').className = 'px-3 py-1 text-xs font-medium rounded-md bg-cyan-600 text-white transition';
+        document.getElementById('btnViewMatrix').className = 'px-3 py-1 text-xs font-medium rounded-md text-slate-400 hover:text-white transition';
+        renderAll();
+      });
+
+      document.getElementById('btnViewMatrix').addEventListener('click', () => {
+        state.viewMode = 'matrix';
+        document.getElementById('btnViewMatrix').className = 'px-3 py-1 text-xs font-medium rounded-md bg-cyan-600 text-white transition';
+        document.getElementById('btnViewGraph').className = 'px-3 py-1 text-xs font-medium rounded-md text-slate-400 hover:text-white transition';
+        renderAll();
+      });
+
+      document.getElementById('selectSizeMode').addEventListener('change', (e) => {
+        state.sizeMode = e.target.value;
+        renderAll();
+      });
+
+      document.getElementById('rangeMinDiff').addEventListener('input', (e) => {
+        state.minDiff = Number(e.target.value);
+        document.getElementById('labelMinDiff').textContent = state.minDiff === 0 ? '全表示' : `±${state.minDiff}%+`;
+        renderAll();
+      });
+
+      document.getElementById('chkAutoRecalc').addEventListener('change', (e) => {
+        state.autoRecalc = e.target.checked;
+        renderAll();
+      });
+
+      document.getElementById('chkSuspectOnly').addEventListener('change', (e) => {
+        state.suspectOnly = e.target.checked;
+        renderAll();
+      });
+
+      document.getElementById('btnRelayout').addEventListener('click', resetLayoutPositions);
+      document.getElementById('btnRunDemo').addEventListener('click', runListChangeDemo);
+      document.getElementById('btnResetAll').addEventListener('click', resetAll);
+
+      document.getElementById('btnSuspectPill').addEventListener('click', () => {
+        state.sidebarTab = 'alerts';
+        renderAll();
+      });
+
+      document.getElementById('tabInspector').addEventListener('click', () => {
+        state.sidebarTab = 'inspector';
+        renderAll();
+      });
+      document.getElementById('tabAlerts').addEventListener('click', () => {
+        state.sidebarTab = 'alerts';
+        renderAll();
+      });
+      document.getElementById('tabRanking').addEventListener('click', () => {
+        state.sidebarTab = 'ranking';
+        renderAll();
+      });
+
+      window.addEventListener('resize', () => {
+        if (state.viewMode === 'graph' && currentMetrics) {
+          renderGraph(currentMetrics);
+        }
+      });
+
+      renderAll();
+    });
+  </script>
+</body>
+</html>
