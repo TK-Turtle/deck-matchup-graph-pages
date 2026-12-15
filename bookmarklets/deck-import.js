@@ -94,6 +94,45 @@
     return { cards: cards, unresolved: unresolved };
   }
 
+  function pickExtraZone(obj, keys) {
+    if (!obj) return [];
+    for (var i = 0; i < keys.length; i++) {
+      var val = obj[keys[i]];
+      if (Array.isArray(val) && val.length > 0) return val;
+    }
+    return [];
+  }
+
+  function buildDeckPayload(deckObj, fallbackName, cardDict) {
+    var mainRes = collectDeckCards(deckObj && deckObj.mainCards, cardDict);
+    var hyperRaw = pickExtraZone(deckObj, [
+      "hyperSpatialCards",
+      "hyperspatialCards",
+      "psychicCards",
+      "extraCards",
+      "superDimensionCards"
+    ]);
+    var grRaw = pickExtraZone(deckObj, [
+      "grCards",
+      "gacharangeCards",
+      "gachaRangeCards",
+      "grDeckCards"
+    ]);
+    var hyperRes = collectDeckCards(hyperRaw, cardDict);
+    var grRes = collectDeckCards(grRaw, cardDict);
+    if (!mainRes.cards.length && !hyperRes.cards.length && !grRes.cards.length) {
+      return null;
+    }
+    var payload = {
+      name: (deckObj && deckObj.name && String(deckObj.name).trim()) || fallbackName,
+      cards: mainRes.cards,
+      source: "deck-maker",
+    };
+    if (hyperRes.cards.length) payload.hyperspatial = hyperRes.cards;
+    if (grRes.cards.length) payload.gr = grRes.cards;
+    return payload;
+  }
+
   function extractFromDeckMaker() {
     var path = window.location.pathname || "";
     var storeState = window.$nuxt && window.$nuxt.$store && window.$nuxt.$store.state;
@@ -110,18 +149,11 @@
           message: "デッキがまだ読み込まれていません。画面の表示完了後にもう一度押してください。",
         };
       }
-      var res = collectDeckCards(deckObj.mainCards, cardDict);
-      if (!res.cards.length) {
-        return { ok: false, message: "メインデッキのカードが見つかりませんでした。" };
+      var payload = buildDeckPayload(deckObj, "DECK MAKER デッキ", cardDict);
+      if (!payload) {
+        return { ok: false, message: "デッキのカードが見つかりませんでした。" };
       }
-      return {
-        ok: true,
-        payload: {
-          name: (deckObj.name && String(deckObj.name).trim()) || "DECK MAKER デッキ",
-          cards: res.cards,
-          source: "deck-maker",
-        },
-      };
+      return { ok: true, payload: payload };
     }
 
     if (/^\/dm\/decks\/new\/?$/i.test(path)) {
@@ -141,21 +173,14 @@
       } catch (e) {
         return { ok: false, message: "作成中デッキの読み込みに失敗しました。" };
       }
-      var draftRes = collectDeckCards(draft && draft.mainCards, cardDict);
-      if (!draftRes.cards.length) {
+      var draftPayload = buildDeckPayload(draft, "DECK MAKER 新規デッキ", cardDict);
+      if (!draftPayload) {
         return {
           ok: false,
-          message: "メインデッキにカードが追加されていません。カードを追加してから押してください。",
+          message: "デッキにカードが追加されていません。カードを追加してから押してください。",
         };
       }
-      return {
-        ok: true,
-        payload: {
-          name: (draft && draft.name && String(draft.name).trim()) || "DECK MAKER 新規デッキ",
-          cards: draftRes.cards,
-          source: "deck-maker",
-        },
-      };
+      return { ok: true, payload: draftPayload };
     }
 
     return {
@@ -176,10 +201,13 @@
     return;
   }
 
-  var total = 0;
-  for (var i = 0; i < extracted.payload.cards.length; i++) {
-    total += extracted.payload.cards[i][1];
+  function sumZone(arr) {
+    var s = 0;
+    if (!Array.isArray(arr)) return 0;
+    for (var j = 0; j < arr.length; j++) s += arr[j][1] || 0;
+    return s;
   }
+  var total = sumZone(extracted.payload.cards) + sumZone(extracted.payload.hyperspatial) + sumZone(extracted.payload.gr);
   var encoded = encodeBase64Url(JSON.stringify(extracted.payload));
   var targetUrl = resolveTargetUrl() + "#dm-import=" + encoded;
 
