@@ -118,9 +118,19 @@
       "gachaRangeCards",
       "grDeckCards"
     ]);
+    var extRaw = pickExtraZone(deckObj, [
+      "externalCards",
+      "kindanCards",
+      "forbiddenCards",
+      "zeronCards",
+      "dormageddonCards",
+      "specialCards",
+      "startCards"
+    ]);
     var hyperRes = collectDeckCards(hyperRaw, cardDict);
     var grRes = collectDeckCards(grRaw, cardDict);
-    if (!mainRes.cards.length && !hyperRes.cards.length && !grRes.cards.length) {
+    var extRes = collectDeckCards(extRaw, cardDict);
+    if (!mainRes.cards.length && !hyperRes.cards.length && !grRes.cards.length && !extRes.cards.length) {
       return null;
     }
     var payload = {
@@ -130,6 +140,7 @@
     };
     if (hyperRes.cards.length) payload.hyperspatial = hyperRes.cards;
     if (grRes.cards.length) payload.gr = grRes.cards;
+    if (extRes.cards.length) payload.external = extRes.cards;
     return payload;
   }
 
@@ -207,7 +218,7 @@
     for (var j = 0; j < arr.length; j++) s += arr[j][1] || 0;
     return s;
   }
-  var total = sumZone(extracted.payload.cards) + sumZone(extracted.payload.hyperspatial) + sumZone(extracted.payload.gr);
+  var total = sumZone(extracted.payload.cards) + sumZone(extracted.payload.hyperspatial) + sumZone(extracted.payload.gr) + sumZone(extracted.payload.external);
   var encoded = encodeBase64Url(JSON.stringify(extracted.payload));
   var targetUrl = resolveTargetUrl() + "#dm-import=" + encoded;
 
